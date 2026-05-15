@@ -4,3 +4,9 @@
 
 # LangGraph
 .langgraph_api/
+.venv
+.env
+*.log
+__pycache__
+.DS_Store
+__MACOSX
