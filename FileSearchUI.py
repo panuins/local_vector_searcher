@@ -7,7 +7,7 @@ from langchain_community.docstore.in_memory import InMemoryDocstore
 
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QTabWidget,
                              QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
-                             QTextEdit, QFileDialog, QLabel, QMessageBox)
+                             QTextEdit, QFileDialog, QLabel, QMessageBox, QMenu)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QUrl
 from PyQt5.QtGui import QDesktopServices, QClipboard
 from PyQt5.QtWidgets import QTextBrowser
@@ -69,9 +69,9 @@ class FileSearchUI(QMainWindow):
         super().__init__()
         self.setWindowTitle("文件检索与智能问答系统")
         self.setGeometry(100, 100, 900, 700)
-        self.db = None
-        self.vector_store_path = "./vector_store"
+        self.retriever = None
         self.init_ui()
+        self.data_store = None
 
     def init_ui(self):
         # 中心部件 + 标签页
@@ -163,7 +163,7 @@ class FileSearchUI(QMainWindow):
 
         self.vec_btn.setEnabled(False)
         self.log_label.setText("正在处理，请稍候...")
-        self.vec_thread = VectorizeThread(dir_path, self.vector_store_path)
+        self.vec_thread = VectorizeThread(dir_path)
         self.vec_thread.progress.connect(self.update_log)
         self.vec_thread.finished.connect(self.vectorize_done)
         self.vec_thread.start()
@@ -174,13 +174,13 @@ class FileSearchUI(QMainWindow):
 
     def vectorize_done(self, success):
         self.vec_btn.setEnabled(True)
-        self.db = self.vec_thread.vector_store
         self.retriever = self.vec_thread.retriever
+        self.data_store = self.vec_thread.store
         if success:
             QMessageBox.information(self, "完成", "目录已加载完成，可以开始搜索/问答！")
 
     def start_search(self):
-        if not self.db:
+        if not self.retriever:
             QMessageBox.warning(self, "警告", "请先加载目录！")
             return
         query = self.search_input.text().strip()
@@ -198,7 +198,7 @@ class FileSearchUI(QMainWindow):
         self.search_btn.setEnabled(True)
 
     def start_qa(self):
-        if not self.db:
+        if not self.retriever:
             QMessageBox.warning(self, "警告", "请先加载目录！")
             return
         query = self.qa_input.text().strip()
@@ -208,7 +208,8 @@ class FileSearchUI(QMainWindow):
         self.qa_btn.setEnabled(False)
         self.qa_text.append(f"<br>👤 用户：{query}<br>")
         self.qa_text.append("🤖 思考中...")
-        self.qa_thread = QAThread(query, self.db)
+        dir_path = self.dir_input.text().strip()
+        self.qa_thread = QAThread(query, self.retriever, dir_path)
         self.qa_thread.answer.connect(self.show_qa_result)
         self.qa_thread.start()
 

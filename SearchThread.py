@@ -22,5 +22,5 @@ class SearchThread(QThread):
                 res += f"文件：{link}<br>"
                 res += f"内容：{doc.page_content[:500]}...<br><br>"
             self.result.emit(res)
-        except Exception as e:
-            self.result.emit(f"搜索失败：{str(e)}")
+        except Exception as ex:
+            self.result.emit(f"搜索失败：{str(ex)}")

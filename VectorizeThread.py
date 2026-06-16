@@ -2,20 +2,31 @@
 # LangChain 核心模块
 from langchain_community.document_loaders import TextLoader, UnstructuredMarkdownLoader
 #from langchain_community.document_loaders import PyPDFLoader
-from langchain_classic.retrievers import ParentDocumentRetriever
+#from langchain_classic.retrievers import ParentDocumentRetriever
 from langchain_opendataloader_pdf import OpenDataLoaderPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import FAISS
-from langchain_community.docstore.in_memory import InMemoryDocstore
-from langchain_core.stores import InMemoryStore
+#from langchain_community.vectorstores import FAISS
+#from langchain_community.docstore.in_memory import InMemoryDocstore
+#from langchain_core.stores import InMemoryStore
 #from langchain.storage import InMemoryStore
 from langchain_core.documents import Document
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from FileCleaner import FileCleaner
+from LocalTextRetriever import LocalTextRetriever
+import StoreManager
 import os
 import models
 import binascii
 import faiss
+import uuid
+
+def generate_uuid() -> str:
+    """
+    生成一个标准的 UUID 字符串 (UUID4 版本，随机生成，最常用)
+    :return: 不带花括号的纯 UUID 字符串
+    """
+    # 生成 UUID4 对象并转为字符串
+    return str(uuid.uuid4())
 
 def string_to_hex(s):
     hex_str = binascii.hexlify(s.encode()).decode()
@@ -26,14 +37,14 @@ class VectorizeThread(QThread):
     """文件向量化后台线程"""
     progress = pyqtSignal(str)
     finished = pyqtSignal(bool)
-    vector_store = None
+    store = None
     retriever = None
     cleaner = FileCleaner()
+    dir_path = ""
 
-    def __init__(self, dir_path, vector_store_path="./vector_store"):
+    def __init__(self, dir_path):
         super().__init__()
         self.dir_path = dir_path
-        self.vector_store_path = vector_store_path
         self.retriever = None
 
     def load_file(self, file_path):
@@ -72,8 +83,47 @@ class VectorizeThread(QThread):
         #    metadata={"source": file_path})
         return loaded_docs
 
+    # ====================== 核心功能：添加文件（自动记录SQLite） ======================
+    def add_file(self, file_path: str):
+        if not os.path.exists(file_path):
+            print(f"❌ File not exist: {file_path}")
+            return None
+
+        if True:
+            docs = self.load_file(file_path)
+            add_docs = []
+
+            print("before add document")
+            # 添加到检索器，获得 doc_id
+            for doc in docs:
+                add_docs.append(doc)
+            print("add_file: length:", len(docs),len(add_docs))
+            doc_idlist = self.retriever.add_documents(add_docs)
+            print(doc_idlist)
+            doc_ids = ';'.join(doc_idlist)
+            print("document added")
+
+            # 记录到 SQLite
+            self.store.add_doc_map(doc_ids, file_path)
+            print(f"✅ File {file_path} loaded. ID = {doc_ids}")
+        # except Exception as ex:
+            # print(f"❌ Load {file_path} failed. Exception: {str(ex)}")
+            # return None
+        return doc_ids
+
+    # ====================== 核心功能：按路径删除（自动删SQLite+向量库+docstore） ======================
+    def delete_file(self, file_path: str):
+        doc_id = self.store.delete_doc_by_path(file_path)
+        if not doc_id:
+            print(f"Remove record of file {file_path} failed.")
+
+    # ====================== 清空全部 ======================
+    def clear_all(self):
+        # 清空 SQLite
+        self.store.clear_all_doc_map()
+
     def run(self):
-        try:
+        if True:
             self.progress.emit("开始加载文件...")
             # 1. 加载支持的文件：md/txt/html
             docs = []
@@ -88,37 +138,18 @@ class VectorizeThread(QThread):
                 chunk_overlap=30
             )
 
+            print("create stores")
             embeddings = models.get_vector_model()
-            index_name = "store_"+string_to_hex(self.dir_path)
-            index_file_path = os.path.join(self.vector_store_path, f"{index_name}.faiss")
-            self.store = InMemoryStore()
-            if os.path.exists(index_file_path):
-                print("索引文件已存在，直接加载...")
-                self.vector_store = FAISS.load_local(index_folder_path, embeddings, index_name, allow_dangerous_deserialization=True)
-                self.retriever = ParentDocumentRetriever(
-                    vectorstore=self.vector_store,
-                    docstore=self.store, # 文档存储对象
-                    child_splitter=child_splitter, # 子文档分割器，子文档存储到向量数据库
-                    parent_splitter=text_splitter,# 主文档分割器，主文档存储到内存中
-                    search_kwargs={"k": 10},  # topK = 5,相似度最高的子文档块
-                )
-            else:
-                print("索引文件不存在，创建并保存索引...")
-                # 创建向量存储
-                index = faiss.IndexFlatL2(len(embeddings.embed_query("faiss_index")))
-                self.vector_store = FAISS(
-                    embedding_function=embeddings,
-                    index=index,
-                    docstore=InMemoryDocstore(),
-                    index_to_docstore_id={},
-                )
-                self.retriever = ParentDocumentRetriever(
-                    vectorstore=self.vector_store,
-                    docstore=self.store, # 文档存储对象
-                    child_splitter=child_splitter, # 子文档分割器，子文档存储到向量数据库
-                    parent_splitter=text_splitter,# 主文档分割器，主文档存储到内存中
-                    search_kwargs={"k": 10},  # topK = 5,相似度最高的子文档块
-                )
+            self.store = StoreManager.StoreDB(self.dir_path, embeddings)
+            print("record:",self.store.list_all_documents())
+
+            self.retriever = LocalTextRetriever(
+                vectorstore=self.store.vector_store,
+                byte_store=self.store.doc_store, # 文档存储对象
+                child_splitter=child_splitter, # 子文档分割器，子文档存储到向量数据库
+                parent_splitter=text_splitter,# 主文档分割器，主文档存储到内存中
+                search_kwargs={"k": 10},  # topK = 5,相似度最高的子文档块
+            )
 
             i = 0
             count = 0
@@ -126,24 +157,30 @@ class VectorizeThread(QThread):
                 count = count + len(files)
             for root, dirs, files in os.walk(self.dir_path):
                 for file in files:
-                    ext = os.path.splitext(file)[1].lower()
-                    if ext in supported_ext:
-                        file_path = os.path.join(root, file)
-                        try:
-                            loaded_docs = self.load_file(file_path)
-                            
-                            #print(loaded_docs)
-                            #docs.extend(loaded_docs)
-                            #docs = loaded_docs
-                            print(f"{file} loaded")
-                            #self.progress.emit(f"已加载：{file}")
-                            print("vectorizing")
-                            i=i+1
-                            self.progress.emit(f"加载({i}/{count})：{file}")
-                            self.retriever.add_documents(loaded_docs)
-                        except Exception as e:
-                            print(f"Load {file} failed. {str(e)}")
-                            self.progress.emit(f"加载失败：{file}，错误：{str(e)}")
+                    file_path = os.path.join(root, file)
+                    id = self.store.get_ids_by_path(file_path)
+                    if id is None:
+                        id = self.add_file(file_path)
+                        if id is None:
+                            print(f"Load {file} failed.")
+                            self.progress.emit(f"加载失败：{file}")
+                    # ext = os.path.splitext(file)[1].lower()
+                    # if ext in supported_ext:
+                        # loaded_docs = self.load_file(file_path)
+
+                        # if loaded_docs is None:
+                        #     print(f"Load {file} failed. {str(ex)}")
+                        #     self.progress.emit(f"加载失败：{file}，错误：{str(ex)}")
+                        # else:
+                        #     #print(loaded_docs)
+                        #     #docs.extend(loaded_docs)
+                        #     #docs = loaded_docs
+                        #     print(f"{file} loaded")
+                        #     #self.progress.emit(f"已加载：{file}")
+                        #     print("vectorizing")
+                        #     i=i+1
+                        #     self.progress.emit(f"加载({i}/{count})：{file}")
+                        #     self.retriever.add_documents(loaded_docs)
 
             # self.db = FAISS.from_documents(valid_docs, embeddings)
             # 保存索引
@@ -152,6 +189,6 @@ class VectorizeThread(QThread):
             self.progress.emit("✅ 加载完成！")
             self.finished.emit(True)
 
-        except Exception as e:
-            self.progress.emit(f"❌ 错误：{str(e)}")
-            self.finished.emit(False)
+        # except Exception as ex:
+            # self.progress.emit(f"❌ 错误：{str(ex)}")
+            # self.finished.emit(False)
